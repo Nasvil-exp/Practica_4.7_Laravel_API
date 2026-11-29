@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
 
 class AuthController extends Controller
 {
@@ -28,6 +29,7 @@ class AuthController extends Controller
         ], 201);
     }
 
+    
     public function login(Request $request): JsonResponse
     {
         $validated = $request->validate([
@@ -35,13 +37,28 @@ class AuthController extends Controller
             'password' => ['required', 'string'],
         ]);
 
+        $key = 'login:' . strtolower($validated['email']) . '|' . $request->ip();
+
+        if (RateLimiter::tooManyAttempts($key, 5)) {
+            $seconds = RateLimiter::availableIn($key);
+
+            return response()->json([
+                'message' => 'Demasiados intentos de inicio de sesión.',
+                'retry_after' => $seconds,
+            ], 429)->header('Retry-After', $seconds);
+        }
+
         $user = User::where('email', $validated['email'])->first();
 
         if (!$user || !Hash::check($validated['password'], $user->password)) {
+            RateLimiter::hit($key, 60);
+
             return response()->json([
                 'message' => 'Las credenciales son incorrectas.',
             ], 401);
         }
+
+        RateLimiter::clear($key);
 
         $token = $user->createToken('auth_token')->plainTextToken;
 
@@ -50,6 +67,7 @@ class AuthController extends Controller
             'token' => $token,
         ], 200);
     }
+
 
     public function logout(Request $request): JsonResponse
     {
