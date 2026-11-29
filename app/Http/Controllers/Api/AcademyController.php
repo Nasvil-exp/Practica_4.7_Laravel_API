@@ -87,7 +87,9 @@ class AcademyController extends Controller
     }
         public function courses(Academy $academy): JsonResponse
     {
-        $courses = $academy->courses()->get();
+        $courses = $academy->courses()
+        ->withCount('students as enrolled_students')
+        ->get();
 
         return response()->json($courses, 200);
     }

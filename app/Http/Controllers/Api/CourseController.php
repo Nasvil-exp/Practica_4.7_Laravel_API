@@ -11,7 +11,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Http\Response;
 use App\Models\Student;
-
+use Illuminate\Support\Facades\DB;
 class CourseController extends Controller
 {
     /**
@@ -19,7 +19,7 @@ class CourseController extends Controller
      */
     public function index(): JsonResponse
     {
-        $courses = Course::all();
+        $courses = Course::withCount('students as enrolled_students')->get();
 
         return response()->json($courses);
     }
@@ -56,44 +56,60 @@ class CourseController extends Controller
     /**
      * Display the specified resource.
      */
-    public function show(string $id)
+    public function show(Course $course): JsonResponse
     {
-        //
+        $course->loadCount('students as enrolled_students');
+
+        return response()->json($course);
     }
 
     /**
      * Update the specified resource in storage.
      */
     
+    
     public function update(Request $request, Course $course): JsonResponse
     {
-        if ($course->academy->user_id !== $request->user()->id) {
-            return response()->json([
-                'message' => 'No tienes permiso para modificar este curso.'
-            ], 403);
-        }
+        return DB::transaction(function () use ($request, $course) {
 
-        $validated = $request->validate([
-            'name' => ['sometimes', 'required', 'string', 'max:255'],
-            'description' => ['nullable', 'string'],
-            'start_date' => ['sometimes', 'required', 'date'],
-            'end_date' => ['sometimes', 'required', 'date'],
-            'capacity' => ['sometimes', 'required', 'integer', 'min:1'],
-        ]);
+            $course = Course::lockForUpdate()->findOrFail($course->id);
 
-        $startDate = Carbon::parse($validated['start_date'] ?? $course->start_date);
-        $endDate = Carbon::parse($validated['end_date'] ?? $course->end_date);
+            if ($course->academy->user_id !== $request->user()->id) {
+                return response()->json([
+                    'message' => 'No tienes permiso para modificar este curso.'
+                ], 403);
+            }
 
-        if ($endDate->lt($startDate)) {
-            throw ValidationException::withMessages([
-                'end_date' => 'La fecha de finalización no puede ser anterior a la de inicio.'
+            $validated = $request->validate([
+                'name' => ['sometimes', 'required', 'string', 'max:255'],
+                'description' => ['nullable', 'string'],
+                'start_date' => ['sometimes', 'required', 'date'],
+                'end_date' => ['sometimes', 'required', 'date'],
+                'capacity' => ['sometimes', 'required', 'integer', 'min:1'],
             ]);
-        }
 
-        $course->update($validated);
+            $startDate = Carbon::parse($validated['start_date'] ?? $course->start_date);
+            $endDate = Carbon::parse($validated['end_date'] ?? $course->end_date);
 
-        return response()->json($course, 200);
+            if ($endDate->lt($startDate)) {
+                throw ValidationException::withMessages([
+                    'end_date' => 'La fecha de finalización no puede ser anterior a la de inicio.'
+                ]);
+            }
+
+            if (isset($validated['capacity']) &&
+                $validated['capacity'] < $course->students()->count()) {
+                return response()->json([
+                    'message' => 'La capacidad no puede ser inferior al número de estudiantes matriculados.'
+                ], 409);
+            }
+
+            $course->update($validated);
+
+            return response()->json($course, 200);
+        });
     }
+
 
     /**
      * Remove the specified resource from storage.
@@ -117,28 +133,41 @@ class CourseController extends Controller
         return response()->json($students, 200);
     }
 
+    
     public function enroll(Request $request, Course $course, Student $student): JsonResponse
     {
-        if ($course->academy->user_id !== $request->user()->id) {
+        return DB::transaction(function () use ($request, $course, $student) {
+
+            $course = Course::lockForUpdate()->findOrFail($course->id);
+
+            if ($course->academy->user_id !== $request->user()->id) {
+                return response()->json([
+                    'message' => 'No tienes permiso para matricular estudiantes en este curso.'
+                ], 403);
+            }
+
+            if ($course->students()->where('students.id', $student->id)->exists()) {
+                return response()->json([
+                    'message' => 'El estudiante ya está matriculado en este curso.'
+                ], 409);
+            }
+
+            if ($course->students()->count() >= $course->capacity) {
+                return response()->json([
+                    'message' => 'El curso no tiene plazas disponibles.'
+                ], 409);
+            }
+
+            $course->students()->attach($student->id, [
+                'enrolled_at' => now(),
+            ]);
+
             return response()->json([
-                'message' => 'No tienes permiso para matricular estudiantes en este curso.'
-            ], 403);
-        }
-
-        if ($course->students()->where('students.id', $student->id)->exists()) {
-            return response()->json([
-                'message' => 'El estudiante ya está matriculado en este curso.'
-            ], 409);
-        }
-
-        $course->students()->attach($student->id, [
-            'enrolled_at' => now(),
-        ]);
-
-        return response()->json([
-            'message' => 'Estudiante matriculado correctamente.'
-        ], 201);
+                'message' => 'Estudiante matriculado correctamente.'
+            ], 201);
+        });
     }
+
 
     public function unenroll(Request $request, Course $course, Student $student): JsonResponse
     {
